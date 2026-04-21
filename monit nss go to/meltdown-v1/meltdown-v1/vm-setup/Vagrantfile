@@ -1,0 +1,72 @@
+# Vagrantfile — Meltdown v1 Vulnerable Test VM
+#
+# CK: the whole point of v1 is to actually run the attack in a controlled
+# environment where we know it should work. for that we need a Linux kernel
+# that has NOT been patched with KPTI and has NOT received the microcode
+# mitigation. Ubuntu 16.04 LTS (Xenial) with its stock 4.4.x kernel is
+# exactly that — ships before any Meltdown patches existed.
+#
+# what we set up here:
+#   - Ubuntu 16.04 (kernel 4.4.x) — no KPTI, KASLR off by default
+#   - 2 CPU cores so out-of-order execution is more active
+#   - 2GB RAM so there's interesting data in physical memory
+#   - shared folder so code edits on host show up in the VM immediately
+#
+# prerequisites on your host machine:
+#   brew install vagrant     (macOS)
+#   vagrant plugin install vagrant-vbguest
+#
+# usage:
+#   cd vm-setup/
+#   vagrant up          # creates and provisions the VM (first time: ~5 minutes)
+#   vagrant ssh         # get a shell inside the VM
+#   cd /vagrant         # shared folder — this is your meltdown-v1/ directory
+#   make && ./meltdown  # build and run
+#
+# to destroy and start fresh:
+#   vagrant destroy -f && vagrant up
+
+Vagrant.configure("2") do |config|
+
+  # Ubuntu 16.04 LTS — Xenial Xerus
+  # kernel 4.4.x — predates KPTI, predates microcode mitigation
+  # this is the canonical "vulnerable Linux" for Meltdown demos
+  config.vm.box     = "ubuntu/xenial64"
+  config.vm.box_url = "https://app.vagrantup.com/ubuntu/boxes/xenial64"
+
+  config.vm.hostname = "meltdown-lab"
+
+  config.vm.provider "virtualbox" do |vb|
+    vb.name   = "meltdown-v1-lab"
+    vb.memory = 2048
+    vb.cpus   = 2
+
+    # CK: enable PAE/NX and nested paging — these are on by default but
+    # making them explicit ensures the VM behaves like real hardware for
+    # our timing measurements. nested paging means the VM doesn't intercept
+    # every memory access, giving us much better timing fidelity than
+    # shadow page tables.
+    vb.customize ["modifyvm", :id, "--pae",           "on"]
+    vb.customize ["modifyvm", :id, "--nestedpaging",  "on"]
+    vb.customize ["modifyvm", :id, "--largepages",    "on"]
+
+    # CK: IMPORTANT — disable hardware virtualization features that add
+    # variable overhead to our rdtsc measurements. with these on, the
+    # hypervisor can intercept rdtsc and add noise. with them off, rdtsc
+    # runs at native speed and our timing is much more reliable.
+    vb.customize ["modifyvm", :id, "--vtxux", "off"]
+
+    # give VM access to the host CPU's full feature set (including TSX if available)
+    vb.customize ["modifyvm", :id, "--cpu-profile", "host"]
+  end
+
+  # share the meltdown-v1 directory into the VM
+  # CK: this means you edit code on your host (with your editor, git, etc.)
+  # and the changes instantly appear in /vagrant inside the VM. no need to
+  # scp files or rebuild from scratch after every edit.
+  config.vm.synced_folder "../", "/vagrant"
+
+  # run the provision script on first boot
+  config.vm.provision "shell", path: "provision.sh"
+
+end
